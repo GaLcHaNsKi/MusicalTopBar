@@ -1,0 +1,9 @@
+{
+  "uuid": "musical-top-bar@galchanski",
+  "name": "Musical Top Bar",
+  "description": "Animate the GNOME top bar with system audio.",
+  "shell-version": ["46"],
+  "settings-schema": "org.gnome.shell.extensions.musical-top-bar",
+  "url": "https://github.com/GaLcHaNsKi/MusicalTopBar",
+  "version": 1
+}
