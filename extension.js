@@ -115,17 +115,17 @@ export default class MusicalTopBar extends Extension {
     }
 
     _draw(state) {
-        const target = Math.min(1, Math.max(0, state.level - 0.003) * state.sensitivity);
+        const target = Math.min(1, Math.max(0, state.level - 0.0005) * state.sensitivity);
         state.level = 0;
         const weight = target > state.envelope ? state.smoothing / 2 : state.smoothing;
         state.envelope = state.envelope * weight + target * (1 - weight);
 
-        if (state.envelope < 0.008) {
+        if (state.envelope < 0.003) {
             this._restore(state);
             return;
         }
 
-        const level = Math.sqrt(state.envelope);
+        const level = Math.min(1, Math.sqrt(state.envelope) * 1.5);
         const primary = rgba(state.primary, 0.82 * level);
         const phase = (1 + Math.sin(GLib.get_monotonic_time() / 380000)) / 2;
         const secondary = rgba(state.secondary, level * (0.48 + 0.34 * phase));
@@ -145,7 +145,9 @@ export default class MusicalTopBar extends Extension {
         const current = state.panel.get_style();
         if (state.lastFrame === null || current !== state.lastFrame)
             state.baseStyle = current;
-        const frame = `${state.baseStyle ?? ''}; ${effect}`;
+        const baseStyle = state.baseStyle?.trim().replace(/;+$/, '');
+        const frame = [baseStyle, 'transition-duration: 0ms', effect]
+            .filter(Boolean).join('; ');
         if (current !== frame)
             state.panel.set_style(frame);
         state.lastFrame = frame;
