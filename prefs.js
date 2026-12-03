@@ -5,7 +5,14 @@ import Gtk from 'gi://Gtk?version=4.0';
 
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
-const MODES = ['pulse', 'gradient', 'edge'];
+const EFFECTS = [
+    ['pulse', 'Color pulse'],
+    ['gradient', 'Animated gradient'],
+    ['edge', 'Edge lighting'],
+    ['aurora', 'Aurora'],
+    ['bass-surge', 'Bass surge'],
+    ['stereo', 'Stereo drift'],
+];
 
 export default class MusicalTopBarPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
@@ -19,10 +26,11 @@ export default class MusicalTopBarPreferences extends ExtensionPreferences {
 
         const mode = new Adw.ComboRow({
             title: 'Effect',
-            model: Gtk.StringList.new(['Color pulse', 'Animated gradient', 'Edge lighting']),
-            selected: MODES.indexOf(settings.get_string('effect')),
+            model: Gtk.StringList.new(EFFECTS.map(([, label]) => label)),
+            selected: EFFECTS.findIndex(([value]) => value === settings.get_string('effect')),
         });
-        mode.connect('notify::selected', () => settings.set_string('effect', MODES[mode.selected]));
+        mode.connect('notify::selected', () =>
+            settings.set_string('effect', EFFECTS[mode.selected][0]));
         appearance.add(mode);
 
         for (const [key, title, fallback] of [

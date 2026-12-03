@@ -3,7 +3,14 @@
   <schema id="org.gnome.shell.extensions.musical-top-bar"
           path="/org/gnome/shell/extensions/musical-top-bar/">
     <key name="effect" type="s">
-      <choices><choice value="pulse"/><choice value="gradient"/><choice value="edge"/></choices>
+      <choices>
+        <choice value="pulse"/>
+        <choice value="gradient"/>
+        <choice value="edge"/>
+        <choice value="aurora"/>
+        <choice value="bass-surge"/>
+        <choice value="stereo"/>
+      </choices>
       <default>'gradient'</default>
     </key>
     <key name="primary-color" type="s"><default>'#985bff'</default></key>

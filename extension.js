@@ -12,6 +12,19 @@ function rgba(hex, alpha) {
     return `rgba(${value >> 16}, ${(value >> 8) & 255}, ${value & 255}, ${alpha.toFixed(3)})`;
 }
 
+function mixColors(first, second, amount) {
+    return '#' + [1, 3, 5].map(start => {
+        const low = Number.parseInt(first.slice(start, start + 2), 16);
+        const high = Number.parseInt(second.slice(start, start + 2), 16);
+        return Math.round(low + (high - low) * amount).toString(16).padStart(2, '0');
+    }).join('');
+}
+
+function gradient(left, right) {
+    return 'background-gradient-direction: horizontal; ' +
+        `background-gradient-start: ${left}; background-gradient-end: ${right};`;
+}
+
 export default class MusicalTopBar extends Extension {
     enable() {
         const parec = GLib.find_program_in_path('parec');
@@ -24,6 +37,7 @@ export default class MusicalTopBar extends Extension {
             cancellable: new Gio.Cancellable(),
             process: null, level: 0, envelope: 0, retryAt: 0,
             lastFrame: null, baseStyle: null,
+            bass: 0, bassAverage: 0, impact: 0, balance: 0, pan: 0, huePhase: 0,
         };
         this._state = state;
         this._readSettings(state);
@@ -71,6 +85,8 @@ export default class MusicalTopBar extends Extension {
             state.process = process;
             const stream = process.get_stdout_pipe();
             let lowByte = null;
+            let channel = 0;
+            const bassFilter = [0, 0];
             while (!state.cancellable.is_cancelled()) {
                 const bytes = await new Promise((resolve, reject) => {
                     stream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, state.cancellable,
@@ -85,20 +101,31 @@ export default class MusicalTopBar extends Extension {
                 if (state.cancellable.is_cancelled() || bytes.get_size() === 0)
                     break;
 
-                let energy = 0;
+                const energy = [0, 0];
+                let bassEnergy = 0;
                 let samples = 0;
                 for (const byte of bytes.get_data()) {
                     if (lowByte === null) {
                         lowByte = byte;
                         continue;
                     }
-                    const sample = ((byte << 24) >> 16) | lowByte;
-                    energy += (sample / 32768) ** 2;
+                    const sample = (((byte << 24) >> 16) | lowByte) / 32768;
+                    energy[channel] += sample ** 2;
+                    // One-pole low-pass filter near 140 Hz at 16 kHz.
+                    bassFilter[channel] += 0.054 * (sample - bassFilter[channel]);
+                    bassEnergy += bassFilter[channel] ** 2;
+                    channel ^= 1;
                     samples++;
                     lowByte = null;
                 }
-                if (samples > 0)
-                    state.level = Math.max(state.level, Math.sqrt(energy / samples));
+                if (samples > 0) {
+                    const total = energy[0] + energy[1];
+                    const level = Math.sqrt(total / samples);
+                    if (level > state.level)
+                        state.balance = (energy[1] - energy[0]) / total;
+                    state.level = Math.max(state.level, level);
+                    state.bass = Math.max(state.bass, Math.sqrt(bassEnergy / samples));
+                }
             }
         } catch (error) {
             if (!state.cancellable.is_cancelled() && !state.loggedError) {
@@ -116,7 +143,12 @@ export default class MusicalTopBar extends Extension {
 
     _draw(state) {
         const target = Math.min(1, Math.max(0, state.level - 0.0005) * state.sensitivity);
+        state.pan = state.pan * 0.72 + (target > 0 ? state.balance : 0) * 0.28;
+        const bassRise = Math.max(0, state.bass - state.bassAverage * 1.3 - 0.001);
+        state.bassAverage += (state.bass - state.bassAverage) * 0.12;
+        state.impact = Math.max(state.impact * 0.83, Math.min(1, bassRise * state.sensitivity * 8));
         state.level = 0;
+        state.bass = 0;
         const weight = target > state.envelope ? state.smoothing / 2 : state.smoothing;
         state.envelope = state.envelope * weight + target * (1 - weight);
 
@@ -137,9 +169,31 @@ export default class MusicalTopBar extends Extension {
         case 'edge':
             effect = `box-shadow: inset 0 -${(1 + 4 * level).toFixed(1)}px 0 ${secondary};`;
             break;
+        case 'aurora': {
+            state.huePhase = (state.huePhase + 0.04 + level * 0.16) % (2 * Math.PI);
+            const left = (1 + Math.sin(state.huePhase)) / 2;
+            const right = (1 + Math.sin(state.huePhase + 2.4)) / 2;
+            effect = gradient(
+                rgba(mixColors(state.primary, state.secondary, left), level * 0.84),
+                rgba(mixColors(state.primary, state.secondary, right), level * 0.68));
+            break;
+        }
+        case 'bass-surge': {
+            const glow = Math.sqrt(state.impact);
+            const streak = rgba(state.secondary, level * (0.25 + 0.75 * glow));
+            effect = 'background-gradient-direction: vertical; ' +
+                `background-gradient-start: ${rgba(state.primary, level * 0.38)}; ` +
+                `background-gradient-end: ${streak}; ` +
+                `box-shadow: inset 0 -${(1 + 6 * glow).toFixed(1)}px 0 ${streak};`;
+            break;
+        }
+        case 'stereo':
+            effect = gradient(
+                rgba(state.primary, level * (0.52 - 0.43 * state.pan)),
+                rgba(state.secondary, level * (0.52 + 0.43 * state.pan)));
+            break;
         default:
-            effect = 'background-gradient-direction: horizontal; ' +
-                `background-gradient-start: ${primary}; background-gradient-end: ${secondary};`;
+            effect = gradient(primary, secondary);
         }
 
         const current = state.panel.get_style();

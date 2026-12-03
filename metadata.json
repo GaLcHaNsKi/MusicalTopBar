@@ -5,5 +5,5 @@
   "shell-version": ["46"],
   "settings-schema": "org.gnome.shell.extensions.musical-top-bar",
   "url": "https://github.com/GaLcHaNsKi/MusicalTopBar",
-  "version": 2
+  "version": 3
 }

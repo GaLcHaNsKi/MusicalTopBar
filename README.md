@@ -5,6 +5,9 @@ A GNOME Shell 46 extension that animates the top bar in response to music, video
 - **Color pulse** changes the bar background intensity with the audio level.
 - **Animated gradient** blends two colors across the bar and varies their intensity.
 - **Edge lighting** lights up the bottom edge of the bar.
+- **Aurora** blends your two colors across the bar. Louder passages speed up the color changes.
+- **Bass surge** sends a glow up from the bottom edge when the low frequencies spike.
+- **Stereo drift** brightens the side of the bar with the louder audio channel.
 - Preferences include two colors, sensitivity, and smoothing. The panel returns to its usual appearance during silence.
 
 The extension reads the audio output monitor through `parec`. It processes audio in memory and detects volume from both stereo channels.
