@@ -1,8 +1,10 @@
 {
   "uuid": "musical-top-bar@galchanski",
   "name": "Musical Top Bar",
-  "description": "Animate the GNOME top bar with system audio.",
-  "shell-version": ["46"],
+  "description": "Animate the GNOME top bar with system audio. Center waves and a spectrum equalizer respond to music, videos, games and notifications. Includes six color effects and adjustable sensitivity and smoothing.\n\nRequires parec from pulseaudio-utils (Ubuntu 24.04). Uses the default audio output monitor with PulseAudio or PipeWire-Pulse. Audio is processed locally in memory; the microphone is not used and audio is not stored or transmitted.\n\nTested on GNOME Shell 46.",
+  "shell-version": [
+    "46"
+  ],
   "settings-schema": "org.gnome.shell.extensions.musical-top-bar",
   "url": "https://github.com/GaLcHaNsKi/MusicalTopBar",
   "version": 4

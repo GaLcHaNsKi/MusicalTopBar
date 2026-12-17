@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Galchanskiy Studio
+
 // Pure signal and animation logic, shared by GNOME and the offline preview.
 export const SAMPLE_RATE = 16000;
 export const FFT_SIZE = 2048;

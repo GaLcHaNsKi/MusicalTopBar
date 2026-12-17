@@ -20,7 +20,7 @@ On Ubuntu 24.04, install the dependencies and run the following commands from th
 
 ```sh
 sudo apt install pulseaudio-utils libglib2.0-bin
-gnome-extensions pack --force --extra-source=visualizer.js --extra-source=cairoPainter.js
+gnome-extensions pack --force --extra-source=visualizer.js --extra-source=cairoPainter.js --extra-source=LICENSE
 gnome-extensions install --force musical-top-bar@galchanski.shell-extension.zip
 ```
 
@@ -36,3 +36,7 @@ Play audio through your default output device. If the bar stays unchanged after 
 Open **Animation → Effect** to choose either mode. A new install defaults to Center waves; an existing selection is preserved. Neither mode takes over panel clicks. The spectrum uses the stereo monitor, not the microphone, and does not record or transmit audio.
 
 Run the signal and animation tests with Node.js 22+: `node --test tests/*.test.mjs`.
+
+## License
+
+Copyright (C) 2026 Galchanskiy Studio. Licensed under GPL-3.0-or-later. See [LICENSE](LICENSE).

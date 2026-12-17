@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Galchanskiy Studio
+
 function ink(cr, color, alpha) {
     cr.setSourceRGBA(...color, alpha);
 }
