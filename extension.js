@@ -1,10 +1,17 @@
+import Clutter from 'gi://Clutter';
+import GObject from 'gi://GObject';
+import St from 'gi://St';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-const FRAME_MS = 40;
+import {Motion, SAMPLE_RATE, Spectrum} from './visualizer.js';
+import {cairoPainter} from './cairoPainter.js';
+
+const FRAME_MS = 33;
+const VISUAL_MODES = new Set(['center-waves', 'equalizer']);
 const RETRY_MS = 2000;
 
 function rgba(hex, alpha) {
@@ -37,6 +44,8 @@ export default class MusicalTopBar extends Extension {
             cancellable: new Gio.Cancellable(),
             process: null, level: 0, envelope: 0, retryAt: 0,
             lastFrame: null, baseStyle: null,
+            motion: new Motion(), spectrum: new Spectrum(),
+            overlay: null, now: 0, lastDrawAt: 0,
             bass: 0, bassAverage: 0, impact: 0, balance: 0, pan: 0, huePhase: 0,
         };
         this._state = state;
@@ -60,12 +69,20 @@ export default class MusicalTopBar extends Extension {
         state.settings.disconnect(state.settingsId);
         state.cancellable.cancel();
         state.process?.force_exit();
+        this._removeOverlay(state);
         this._restore(state);
     }
 
     _readSettings(state) {
         const {settings} = state;
-        state.effect = settings.get_string('effect');
+        const effect = settings.get_string('effect');
+        if (effect !== state.effect) {
+            state.motion.reset();
+            state.spectrum.reset();
+            this._removeOverlay(state);
+            this._restore(state);
+            state.effect = effect;
+        }
         state.sensitivity = settings.get_double('sensitivity');
         state.smoothing = settings.get_double('smoothing');
         const primary = settings.get_string('primary-color');
@@ -79,13 +96,14 @@ export default class MusicalTopBar extends Extension {
         try {
             process = Gio.Subprocess.new([
                 state.parec, '--device=@DEFAULT_MONITOR@', '--raw', '--format=s16le',
-                '--rate=16000', '--channels=2', '--latency-msec=40',
+                `--rate=${SAMPLE_RATE}`, '--channels=2', '--latency-msec=40',
                 '--client-name=Musical Top Bar',
             ], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
             state.process = process;
             const stream = process.get_stdout_pipe();
             let lowByte = null;
             let channel = 0;
+            let left = 0;
             const bassFilter = [0, 0];
             while (!state.cancellable.is_cancelled()) {
                 const bytes = await new Promise((resolve, reject) => {
@@ -101,6 +119,7 @@ export default class MusicalTopBar extends Extension {
                 if (state.cancellable.is_cancelled() || bytes.get_size() === 0)
                     break;
 
+                const analyze = VISUAL_MODES.has(state.effect) && !Main.sessionMode.isLocked;
                 const energy = [0, 0];
                 let bassEnergy = 0;
                 let samples = 0;
@@ -114,6 +133,10 @@ export default class MusicalTopBar extends Extension {
                     // One-pole low-pass filter near 140 Hz at 16 kHz.
                     bassFilter[channel] += 0.054 * (sample - bassFilter[channel]);
                     bassEnergy += bassFilter[channel] ** 2;
+                    if (channel === 0)
+                        left = sample;
+                    else if (analyze)
+                        state.spectrum.push(left, sample);
                     channel ^= 1;
                     samples++;
                     lowByte = null;
@@ -137,11 +160,15 @@ export default class MusicalTopBar extends Extension {
                 process?.force_exit();
             state.process = null;
             state.level = 0;
+            state.spectrum.reset();
             state.retryAt = GLib.get_monotonic_time() + RETRY_MS * 1000;
         }
     }
 
     _draw(state) {
+        const now = GLib.get_monotonic_time() / 1000000;
+        const dt = state.lastDrawAt ? Math.min(.10, now - state.lastDrawAt) : FRAME_MS / 1000;
+        state.lastDrawAt = now;
         const target = Math.min(1, Math.max(0, state.level - 0.0005) * state.sensitivity);
         state.pan = state.pan * 0.72 + (target > 0 ? state.balance : 0) * 0.28;
         const bassRise = Math.max(0, state.bass - state.bassAverage * 1.3 - 0.001);
@@ -151,6 +178,11 @@ export default class MusicalTopBar extends Extension {
         state.bass = 0;
         const weight = target > state.envelope ? state.smoothing / 2 : state.smoothing;
         state.envelope = state.envelope * weight + target * (1 - weight);
+
+        if (VISUAL_MODES.has(state.effect)) {
+            this._drawVisualizer(state, now, dt);
+            return;
+        }
 
         if (state.envelope < 0.003) {
             this._restore(state);
@@ -205,6 +237,61 @@ export default class MusicalTopBar extends Extension {
         if (current !== frame)
             state.panel.set_style(frame);
         state.lastFrame = frame;
+    }
+
+    _drawVisualizer(state, now, dt) {
+        const panelBox = Main.layoutManager.panelBox;
+        const parent = panelBox.get_parent();
+        if (!panelBox.mapped || !state.panel.mapped || !parent ||
+            Main.sessionMode.isLocked || Main.sessionMode.isGreeter) {
+            state.overlay?.hide();
+            state.motion.reset();
+            state.spectrum.reset();
+            return;
+        }
+        const sample = state.spectrum.read();
+        if (!state.motion.step(state.effect, now, dt, state.envelope, sample,
+            state.sensitivity, state.smoothing)) {
+            state.overlay?.hide();
+            return;
+        }
+
+        if (!state.overlay) {
+            // Sister of panelBox: the panel's custom allocator only lays out its own boxes.
+            // No input events, no struts, no alteration of the panel's CSS or size.
+            const overlay = new St.DrawingArea({
+                reactive: false, can_focus: false, clip_to_allocation: true,
+            });
+            overlay.add_constraint(new Clutter.BindConstraint({
+                source: panelBox, coordinate: Clutter.BindCoordinate.ALL,
+            }));
+            overlay.connect('repaint', area => {
+                const cr = area.get_context();
+                try {
+                    const [width, height] = area.get_surface_size();
+                    state.motion.draw(cairoPainter(cr), state.effect, state.now, width, height);
+                } finally {
+                    cr.$dispose();
+                }
+            });
+            parent.insert_child_above(overlay, panelBox);
+            state.overlay = overlay;
+            const flags = GObject.BindingFlags.SYNC_CREATE;
+            state.overlayBindings = ['translation-x', 'translation-y', 'opacity'].map(
+                name => panelBox.bind_property(name, overlay, name, flags));
+        }
+
+        state.now = now;
+        state.overlay.show();
+        state.overlay.queue_repaint();
+    }
+
+    _removeOverlay(state) {
+        for (const binding of state.overlayBindings ?? [])
+            binding.unbind();
+        state.overlayBindings = [];
+        state.overlay?.destroy();
+        state.overlay = null;
     }
 
     _restore(state) {

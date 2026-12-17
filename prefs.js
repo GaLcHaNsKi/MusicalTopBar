@@ -6,6 +6,8 @@ import Gtk from 'gi://Gtk?version=4.0';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 const EFFECTS = [
+    ['center-waves', 'Center waves'],
+    ['equalizer', 'Spectrum equalizer'],
     ['pulse', 'Color pulse'],
     ['gradient', 'Animated gradient'],
     ['edge', 'Edge lighting'],
@@ -26,11 +28,14 @@ export default class MusicalTopBarPreferences extends ExtensionPreferences {
 
         const mode = new Adw.ComboRow({
             title: 'Effect',
+            subtitle: 'Center waves use the strongest frequency; the equalizer shows frequency bands.',
             model: Gtk.StringList.new(EFFECTS.map(([, label]) => label)),
             selected: EFFECTS.findIndex(([value]) => value === settings.get_string('effect')),
         });
-        mode.connect('notify::selected', () =>
-            settings.set_string('effect', EFFECTS[mode.selected][0]));
+        mode.connect('notify::selected', () => {
+            if (EFFECTS[mode.selected])
+                settings.set_string('effect', EFFECTS[mode.selected][0]);
+        });
         appearance.add(mode);
 
         for (const [key, title, fallback] of [

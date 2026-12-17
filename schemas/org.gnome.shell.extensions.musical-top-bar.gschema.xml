@@ -4,6 +4,8 @@
           path="/org/gnome/shell/extensions/musical-top-bar/">
     <key name="effect" type="s">
       <choices>
+        <choice value="center-waves"/>
+        <choice value="equalizer"/>
         <choice value="pulse"/>
         <choice value="gradient"/>
         <choice value="edge"/>
@@ -11,7 +13,7 @@
         <choice value="bass-surge"/>
         <choice value="stereo"/>
       </choices>
-      <default>'gradient'</default>
+      <default>'center-waves'</default>
     </key>
     <key name="primary-color" type="s"><default>'#985bff'</default></key>
     <key name="secondary-color" type="s"><default>'#189ee8'</default></key>
