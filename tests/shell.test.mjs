@@ -5,22 +5,28 @@ import {readFile} from 'node:fs/promises';
 test('extension shows an input-transparent overlay and removes it on switch, lock and disable', async () => {
     let style = 'custom-style', now = 1, timer, settingCallback;
     const created = [];
+    let repaintCount = 0;
     class DrawingArea {
         constructor(props) {
             Object.assign(this, props);
+            this.children = [];
             created.push(this);
         }
         add_constraint(constraint) { this.constraint = constraint; }
         connect(_, cb) { this.repaint = cb; }
         hide() { this.visible = false; }
         show() { this.visible = true; }
-        queue_repaint() { this.repaint(this); }
+        queue_repaint() { repaintCount++; this.repaint(this); }
+        set_size(width, height) { Object.assign(this, {width, height}); }
+        set_pivot_point() {}
+        add_child(child) { this.children.push(child); }
+        destroy_all_children() { this.children.forEach(child => child.destroy()); this.children = []; }
         get_context() { return new Proxy({}, {get: () => () => {}}); }
         get_surface_size() { return [800, 32]; }
-        destroy() { this.destroyed = true; }
+        destroy() { this.destroyed = true; this.destroy_all_children(); }
     }
     const parent = {insert_child_above(child, sibling) { assert.equal(sibling, panelBox); }};
-    const panelBox = {mapped: true, get_parent: () => parent, bind_property() { return {unbind() {}}; }};
+    const panelBox = {mapped: true, width: 800, height: 32, get_parent: () => parent, bind_property() { return {unbind() {}}; }};
     const Main = {
         layoutManager: {panelBox},
         sessionMode: {isLocked: false, isGreeter: false},
@@ -39,8 +45,8 @@ test('extension shows an input-transparent overlay and removes it on switch, loc
             find_program_in_path: () => '/usr/bin/parec', get_monotonic_time: () => now * 1e6,
             timeout_add: (_, __, f) => { timer = f; return 1; }, source_remove: () => {},
         },
-        St: {DrawingArea},
-        Clutter: {BindConstraint: class {constructor(input) { Object.assign(this, input); }}, BindCoordinate: {ALL: 1}},
+        St: {DrawingArea, Widget: DrawingArea},
+        Clutter: {FixedLayout: class {}, BindConstraint: class {constructor(input) { Object.assign(this, input); }}, BindCoordinate: {ALL: 1}},
         GObject: {BindingFlags: {SYNC_CREATE: 1}},
     };
     globalThis.testGnome = bindings;
@@ -64,7 +70,15 @@ test('extension shows an input-transparent overlay and removes it on switch, loc
             timer();
         }
         tone(440);
-        assert.equal(created.length, 1);
+        assert.equal(created.length, 4);
+        now += .033;
+        timer();
+        assert.equal(created.length, 6); // paired textures created on the first visible frame
+        const totalAfterPaint = repaintCount;
+        const before = created[4].translation_x;
+        for (let i = 0; i < 12; i++) { now += .016; timer(); }
+        assert.equal(repaintCount, totalAfterPaint);
+        assert.notEqual(created[4].translation_x, before);
         assert.equal(created[0].reactive, false);
         assert.equal(created[0].visible, true);
         assert.equal(style, 'custom-style');
@@ -76,9 +90,9 @@ test('extension shows an input-transparent overlay and removes it on switch, loc
         settingCallback();
         assert.equal(created[0].destroyed, true);
         tone(220);
-        assert.equal(created[1].visible, true);
+        assert.equal(created.at(-1).visible, true);
         ext.disable();
-        assert.equal(created[1].destroyed, true);
+        assert.ok(created.every(actor => actor.destroyed));
         assert.equal(style, 'custom-style');
     } finally {
         delete globalThis.testGnome;

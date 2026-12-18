@@ -10,10 +10,12 @@ import GLib from 'gi://GLib';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {Motion, SAMPLE_RATE, Spectrum} from './visualizer.js';
+import {AudioAttack, Motion, SAMPLE_RATE, Spectrum} from './visualizer.js';
 import {cairoPainter} from './cairoPainter.js';
+import {WaveLayer} from './waveLayer.js';
 
-const FRAME_MS = 33;
+const FRAME_MS = 16;
+const LEGACY_FRAME_SECONDS = .030;
 const VISUAL_MODES = new Set(['center-waves', 'equalizer']);
 const RETRY_MS = 2000;
 
@@ -47,7 +49,7 @@ export default class MusicalTopBar extends Extension {
             cancellable: new Gio.Cancellable(),
             process: null, level: 0, envelope: 0, retryAt: 0,
             lastFrame: null, baseStyle: null,
-            motion: new Motion(), spectrum: new Spectrum(),
+            motion: new Motion(), spectrum: new Spectrum(), attack: new AudioAttack(),
             overlay: null, now: 0, lastDrawAt: 0,
             bass: 0, bassAverage: 0, impact: 0, balance: 0, pan: 0, huePhase: 0,
         };
@@ -82,6 +84,7 @@ export default class MusicalTopBar extends Extension {
         if (effect !== state.effect) {
             state.motion.reset();
             state.spectrum.reset();
+            state.attack.reset();
             this._removeOverlay(state);
             this._restore(state);
             state.effect = effect;
@@ -99,7 +102,7 @@ export default class MusicalTopBar extends Extension {
         try {
             process = Gio.Subprocess.new([
                 state.parec, '--device=@DEFAULT_MONITOR@', '--raw', '--format=s16le',
-                `--rate=${SAMPLE_RATE}`, '--channels=2', '--latency-msec=40',
+                `--rate=${SAMPLE_RATE}`, '--channels=2', '--latency-msec=20',
                 '--client-name=Musical Top Bar',
             ], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
             state.process = process;
@@ -110,7 +113,7 @@ export default class MusicalTopBar extends Extension {
             const bassFilter = [0, 0];
             while (!state.cancellable.is_cancelled()) {
                 const bytes = await new Promise((resolve, reject) => {
-                    stream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, state.cancellable,
+                    stream.read_bytes_async(2048, GLib.PRIORITY_DEFAULT, state.cancellable,
                         (source, result) => {
                             try {
                                 resolve(source.read_bytes_finish(result));
@@ -123,6 +126,8 @@ export default class MusicalTopBar extends Extension {
                     break;
 
                 const analyze = VISUAL_MODES.has(state.effect) && !Main.sessionMode.isLocked;
+                const detectAttacks = analyze && state.effect === 'center-waves';
+                const gain = state.sensitivity;
                 const energy = [0, 0];
                 let bassEnergy = 0;
                 let samples = 0;
@@ -133,13 +138,18 @@ export default class MusicalTopBar extends Extension {
                     }
                     const sample = (((byte << 24) >> 16) | lowByte) / 32768;
                     energy[channel] += sample ** 2;
-                    // One-pole low-pass filter near 140 Hz at 16 kHz.
-                    bassFilter[channel] += 0.054 * (sample - bassFilter[channel]);
-                    bassEnergy += bassFilter[channel] ** 2;
+                    if (state.effect === 'bass-surge') {
+                        // One-pole low-pass filter near 140 Hz at 16 kHz.
+                        bassFilter[channel] += 0.054 * (sample - bassFilter[channel]);
+                        bassEnergy += bassFilter[channel] ** 2;
+                    }
                     if (channel === 0)
                         left = sample;
-                    else if (analyze)
+                    else if (analyze) {
                         state.spectrum.push(left, sample);
+                        if (detectAttacks)
+                            state.attack.push(left, sample, gain);
+                    }
                     channel ^= 1;
                     samples++;
                     lowByte = null;
@@ -164,12 +174,15 @@ export default class MusicalTopBar extends Extension {
             state.process = null;
             state.level = 0;
             state.spectrum.reset();
+            state.attack.reset();
             state.retryAt = GLib.get_monotonic_time() + RETRY_MS * 1000;
         }
     }
 
     _draw(state) {
         const now = GLib.get_monotonic_time() / 1000000;
+        if (state.effect !== 'center-waves' && now - state.lastDrawAt < LEGACY_FRAME_SECONDS)
+            return;
         const dt = state.lastDrawAt ? Math.min(.10, now - state.lastDrawAt) : FRAME_MS / 1000;
         state.lastDrawAt = now;
         const target = Math.min(1, Math.max(0, state.level - 0.0005) * state.sensitivity);
@@ -250,11 +263,14 @@ export default class MusicalTopBar extends Extension {
             state.overlay?.hide();
             state.motion.reset();
             state.spectrum.reset();
+            state.attack.reset();
             return;
         }
+        const waves = state.effect === 'center-waves';
         const sample = state.spectrum.read();
+        const attack = waves ? state.attack.take() : 0;
         if (!state.motion.step(state.effect, now, dt, state.envelope, sample,
-            state.sensitivity, state.smoothing)) {
+            state.sensitivity, state.smoothing, attack)) {
             state.overlay?.hide();
             return;
         }
@@ -262,21 +278,26 @@ export default class MusicalTopBar extends Extension {
         if (!state.overlay) {
             // Sister of panelBox: the panel's custom allocator only lays out its own boxes.
             // No input events, no struts, no alteration of the panel's CSS or size.
-            const overlay = new St.DrawingArea({
-                reactive: false, can_focus: false, clip_to_allocation: true,
-            });
+            const passive = {reactive: false, can_focus: false, clip_to_allocation: true};
+            const layer = () => new St.Widget({...passive, layout_manager: new Clutter.FixedLayout()});
+            const area = () => new St.DrawingArea(passive);
+            const overlay = waves ? layer() : area();
             overlay.add_constraint(new Clutter.BindConstraint({
                 source: panelBox, coordinate: Clutter.BindCoordinate.ALL,
             }));
-            overlay.connect('repaint', area => {
-                const cr = area.get_context();
-                try {
-                    const [width, height] = area.get_surface_size();
-                    state.motion.draw(cairoPainter(cr), state.effect, state.now, width, height);
-                } finally {
-                    cr.$dispose();
-                }
-            });
+            if (waves) {
+                state.waveLayer = new WaveLayer(overlay, layer, area);
+            } else {
+                overlay.connect('repaint', drawing => {
+                    const cr = drawing.get_context();
+                    try {
+                        const [width, height] = drawing.get_surface_size();
+                        state.motion.draw(cairoPainter(cr), state.effect, state.now, width, height);
+                    } finally {
+                        cr.$dispose();
+                    }
+                });
+            }
             parent.insert_child_above(overlay, panelBox);
             state.overlay = overlay;
             const flags = GObject.BindingFlags.SYNC_CREATE;
@@ -286,7 +307,10 @@ export default class MusicalTopBar extends Extension {
 
         state.now = now;
         state.overlay.show();
-        state.overlay.queue_repaint();
+        if (waves)
+            state.waveLayer.draw(state.motion, now, panelBox.width, panelBox.height);
+        else
+            state.overlay.queue_repaint();
     }
 
     _removeOverlay(state) {
@@ -295,6 +319,7 @@ export default class MusicalTopBar extends Extension {
         state.overlayBindings = [];
         state.overlay?.destroy();
         state.overlay = null;
+        state.waveLayer = null;
     }
 
     _restore(state) {

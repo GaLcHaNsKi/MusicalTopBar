@@ -2,7 +2,7 @@
 
 A GNOME Shell 46 extension that animates the top bar in response to music, videos, and other system sounds.
 
-- **Center waves** radiate from a dot to both ends of the top bar. The strongest frequency sets the color; volume and onsets set strength and timing.
+- **Center waves** launch glowing full-height waves with fading trails. Spectral attacks (beats and new notes) set the launch timing; dominant frequency sets the color. Sustained notes do not generate a metronome-like stream of waves.
 - **Spectrum equalizer** rises from the bottom of the bar, with lows on the left and highs on the right.
 - **Color pulse** changes the bar background intensity with the audio level.
 - **Animated gradient** blends two colors across the bar and varies their intensity.
@@ -20,7 +20,7 @@ On Ubuntu 24.04, install the dependencies and run the following commands from th
 
 ```sh
 sudo apt install pulseaudio-utils libglib2.0-bin
-gnome-extensions pack --force --extra-source=visualizer.js --extra-source=cairoPainter.js --extra-source=LICENSE
+gnome-extensions pack --force --extra-source=visualizer.js --extra-source=cairoPainter.js --extra-source=waveLayer.js --extra-source=LICENSE
 gnome-extensions install --force musical-top-bar@galchanski.shell-extension.zip
 ```
 

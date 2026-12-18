@@ -7,6 +7,42 @@ export const FFT_SIZE = 2048;
 const BANDS = 18;
 const clamp = x => Math.max(0, Math.min(1, x));
 const TAU = 2 * Math.PI;
+const RIPPLE_SECONDS = 1.55;
+const MIN_ONSET_GAP = .105;
+
+// A short PCM envelope catches transients without waiting for the FFT window.
+export class AudioAttack {
+    constructor() {
+        this.reset();
+    }
+
+    reset() {
+        this.energy = this.peak = this.count = this.samples = this.slow = this.previous = this.event = 0;
+        this.lastAttack = -Infinity;
+    }
+
+    push(left, right, gain) {
+        this.energy += .5 * (left * left + right * right);
+        this.peak = Math.max(this.peak, Math.abs(left), Math.abs(right));
+        if (++this.count !== 128) return;
+        const level = (.82 * Math.sqrt(this.energy / this.count) + .18 * this.peak) * gain;
+        this.samples += this.count;
+        this.energy = this.peak = this.count = 0;
+        if (level > .029 && level > this.slow * 1.45 + .012 &&
+            level > this.previous * 1.10 + .004 && this.samples - this.lastAttack >= 1600) {
+            this.event = Math.max(this.event, Math.min(1, level));
+            this.lastAttack = this.samples;
+        }
+        this.slow += (level - this.slow) * (level > this.slow ? .081 : .057);
+        this.previous = level;
+    }
+
+    take() {
+        const event = this.event;
+        this.event = 0;
+        return event;
+    }
+}
 
 export class Spectrum {
     constructor() {
@@ -22,6 +58,8 @@ export class Spectrum {
                 j = (j << 1) | (i & 1);
             return j;
         });
+        this.cos = Float64Array.from(this.power, (_, k) => Math.cos(-TAU * k / FFT_SIZE));
+        this.sin = Float64Array.from(this.power, (_, k) => Math.sin(-TAU * k / FFT_SIZE));
         this.bandFor = Int16Array.from(this.power, (_, k) => {
             const f = k * SAMPLE_RATE / FFT_SIZE;
             return Math.floor(BANDS * Math.log(f / 48) / Math.log(7200 / 48));
@@ -44,16 +82,20 @@ export class Spectrum {
         this.pending++;
     }
 
-    _accumulate(channel) {
-        const {re, im, indices, window, power} = this;
-        im.fill(0);
-        for (let i = 0; i < FFT_SIZE; i++)
-            re[indices[i]] = channel[(this.cursor + i) & (FFT_SIZE - 1)] * window[i];
+    _transform() {
+        const {re, im, indices, window, power, cos, sin} = this;
+        // Pack both stereo channels into one complex FFT. For each pair of
+        // conjugate bins their combined energy equals stereo power, even in antiphase.
+        for (let i = 0; i < FFT_SIZE; i++) {
+            const n = (this.cursor + i) & (FFT_SIZE - 1);
+            re[indices[i]] = this.left[n] * window[i];
+            im[indices[i]] = this.right[n] * window[i];
+        }
         for (let size = 2; size <= FFT_SIZE; size *= 2) {
             const half = size / 2;
+            const stride = FFT_SIZE / size;
             for (let j = 0; j < half; j++) {
-                const angle = -TAU * j / size;
-                const wr = Math.cos(angle), wi = Math.sin(angle);
+                const wr = cos[j * stride], wi = sin[j * stride];
                 for (let k = j; k < FFT_SIZE; k += size) {
                     const n = k + half;
                     const tr = wr * re[n] - wi * im[n];
@@ -65,24 +107,24 @@ export class Spectrum {
                 }
             }
         }
-        for (let k = 1; k < power.length; k++)
-            power[k] += re[k] ** 2 + im[k] ** 2;
+        for (let k = 1; k < power.length; k++) {
+            const p = FFT_SIZE - k;
+            power[k] = .5 * (re[k] ** 2 + im[k] ** 2 + re[p] ** 2 + im[p] ** 2);
+        }
     }
 
     read() {
         if (this.filled < FFT_SIZE || this.pending < 384)
             return null;
         this.pending = 0;
-        this.power.fill(0);
-        this._accumulate(this.left);
-        this._accumulate(this.right);
+        this._transform();
         const peaks = new Float64Array(BANDS);
         let strongest = 0;
         for (let k = 1; k < this.power.length; k++) {
             const power = this.power[k], band = this.bandFor[k];
             if (band >= 0 && band < BANDS)
                 peaks[band] = Math.max(power, peaks[band]);
-            if (k >= 8 && k <= 440 && power > this.power[strongest])
+            if (k >= 6 && k <= 560 && power > this.power[strongest])
                 strongest = k;
         }
         const s = strongest;
@@ -124,12 +166,17 @@ export class Motion {
         this.spectrum = null;
         this.lastSpectrum = -1;
         this.lastWave = -Infinity;
-        this.bed = 0;
+        this.lastFastAttack = -Infinity;
+        this.previousBands = null;
+        this.fluxAverage = 0;
+        this.lastFlux = 0;
+        this.previousAudible = false;
+        this.sounding = false;
         this.dot = 0;
         this.dotColor = palette[3];
     }
 
-    step(mode, now, dt, envelope, spectrum, gain, smoothing) {
+    step(mode, now, dt, envelope, spectrum, gain, smoothing, fastAttack = 0) {
         if (spectrum) {
             this.spectrum = spectrum;
             this.lastSpectrum = now;
@@ -137,19 +184,56 @@ export class Motion {
         const signal = now - this.lastSpectrum < .16 ? this.spectrum : null;
         const active = envelope > .008 && signal;
         if (mode === 'center-waves') {
-            this.waves = this.waves.filter(w => now - w.time < 1.55);
-            this.bed += (envelope - this.bed) * (1 - Math.exp(-dt / .26));
-            const onset = envelope > this.bed * 1.22 + .018;
-            const since = now - this.lastWave;
-            if (active && signal.frequency && (since > .32 || (onset && since > .115))) {
-                this.dotColor = pitchColor(signal.frequency);
-                this.dot = 1;
-                this.waves.push({time: now, color: this.dotColor, strength: .15 + .44 * Math.sqrt(clamp(envelope))});
-                this.lastWave = now;
-            } else {
-                this.dot *= Math.exp(-dt / .17);
+            this.waves = this.waves.filter(w => now - w.time < RIPPLE_SECONDS);
+            let spectralAttack = false;
+            let spectralStrength = 0;
+            if (spectrum) {
+                let power = 0, positive = 0, previousPower = 0, peak = 0;
+                for (let i = 0; i < BANDS; i++) {
+                    const weight = i < 6 ? 1.4 : 1;
+                    const level = spectrum.bands[i];
+                    const previous = this.previousBands?.[i] ?? 0;
+                    power += level * weight;
+                    previousPower += previous * weight;
+                    positive += Math.max(0, level - previous) * weight;
+                    peak = Math.max(peak, level);
+                }
+                // Spectral flux measures attacks and new notes, including quieter notes
+                // on top of a sustained sound. There is no periodic spawn fallback.
+                const audible = peak * gain > .024 && power * gain > .031;
+                const flux = positive / (.05 / Math.max(.5, gain) + previousPower);
+                const threshold = Math.max(.15, .065 + 2.45 * this.fluxAverage);
+                const newAttack = !this.previousAudible ||
+                    (flux > threshold && flux > this.lastFlux * 1.12 + .016 &&
+                        positive * gain > .020);
+                spectralAttack = audible && newAttack;
+                spectralStrength = clamp(peak * gain);
+                this.sounding = audible;
+                this.previousAudible = audible;
+                this.previousBands = spectrum.bands;
+                this.lastFlux = Math.min(2, flux);
+                this.fluxAverage += (Math.min(1.5, flux) - this.fluxAverage) * .14;
+            } else if (!signal) {
+                this.sounding = this.previousAudible = false;
+                this.previousBands = null;
+                this.lastFlux = this.fluxAverage = 0;
             }
-            return this.waves.length > 0 || this.dot > .015;
+            if (fastAttack > 0)
+                this.lastFastAttack = now;
+            // The pitch spectrum updates after the short attack detector. Treat
+            // its follow-up as the same hit, but do not throttle new fast hits.
+            const spectralOnly = spectralAttack && now - this.lastFastAttack > .16;
+            if ((fastAttack > 0 || spectralOnly) && now - this.lastWave >= MIN_ONSET_GAP) {
+                if (signal?.frequency)
+                    this.dotColor = pitchColor(signal.frequency);
+                this.dot = 1;
+                const strength = .58 + .38 * Math.sqrt(clamp(Math.max(envelope, spectralStrength, fastAttack)));
+                this.waves.push({time: now, color: this.dotColor, strength});
+                this.lastWave = now;
+            }
+            const rest = this.sounding ? .46 : 0;
+            this.dot = rest + (this.dot - rest) * Math.exp(-dt / .15);
+            return this.waves.length > 0 || this.dot > .017;
         }
         let visible = false;
         this.levels.forEach((value, i) => {
@@ -165,20 +249,25 @@ export class Motion {
         if (width <= 0 || height <= 0)
             return;
         const middle = width / 2;
-        const y = height * .70;
         if (mode === 'center-waves') {
+            const y = height / 2;
             for (const wave of this.waves) {
-                const progress = clamp((now - wave.time) / 1.55);
+                const progress = clamp((now - wave.time) / RIPPLE_SECONDS);
                 const distance = middle * progress;
-                const alpha = wave.strength * (1 - .59 * progress) * Math.min(1, (1 - progress) * 18);
+                // The front reaches both edges. A short fade keeps its arrival visible.
+                const alpha = wave.strength * (1 - .43 * progress) *
+                    (1 - .55 * clamp((progress - .94) / .06));
                 for (const side of [-1, 1]) {
                     const x = middle + side * distance;
-                    const tail = Math.min(distance, 38 + width * .024);
-                    painter.wave(x, y, side, tail, Math.min(7, height * .26), wave.color, alpha);
+                    const tail = Math.min(distance, 72 + width * .075);
+                    painter.wave(x, y, side, tail, Math.max(.5, y - .45), wave.color, alpha, wave);
                 }
             }
-            if (this.dot > .015)
-                painter.dot(middle, y, 1.35 + 1.05 * this.dot, this.dotColor, .79 * this.dot);
+            if (this.dot > .017) {
+                const radius = Math.min(4.8, height * .17) * (.78 + .30 * this.dot);
+                // The luminous source sits just under GNOME's centred date label.
+                painter.dot(middle, height - radius - .65, radius, this.dotColor, Math.min(1, 1.35 * this.dot));
+            }
             return;
         }
         const step = Math.min(25, width * .86 / (2 * BANDS));
